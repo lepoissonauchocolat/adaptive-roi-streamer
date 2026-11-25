@@ -1,0 +1,134 @@
+#include "udp_socket.hpp"
+
+#include <arpa/inet.h>
+#include <cerrno>
+#include <cstring>
+#include <netinet/in.h>
+#include <stdexcept>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <system_error>
+#include <unistd.h>
+
+namespace roi_streamer {
+
+UdpSocket::UdpSocket() {
+    fd_ = ::socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd_ < 0) {
+        throw std::system_error(errno, std::generic_category(), "Failed to create UDP socket");
+    }
+}
+
+UdpSocket::~UdpSocket() {
+    close_socket();
+}
+
+UdpSocket::UdpSocket(UdpSocket&& other) noexcept : fd_(other.fd_) {
+    other.fd_ = -1;
+}
+
+UdpSocket& UdpSocket::operator=(UdpSocket&& other) noexcept {
+    if (this != &other) {
+        close_socket();
+        fd_ = other.fd_;
+        other.fd_ = -1;
+    }
+    return *this;
+}
+
+void UdpSocket::close_socket() noexcept {
+    if (fd_ >= 0) {
+        ::close(fd_);
+        fd_ = -1;
+    }
+}
+
+void UdpSocket::bind(uint16_t port, const std::string& bind_address) {
+    int reuse = 1;
+    if (::setsockopt(fd_, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) < 0) {
+        throw std::system_error(errno, std::generic_category(), "Failed to set SO_REUSEADDR");
+    }
+
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    if (::inet_pton(AF_INET, bind_address.c_str(), &addr.sin_addr) != 1) {
+        throw std::invalid_argument("Invalid IPv4 bind address: " + bind_address);
+    }
+
+    if (::bind(fd_, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) < 0) {
+        throw std::system_error(errno, std::generic_category(), "Failed to bind UDP socket");
+    }
+}
+
+void UdpSocket::set_receive_timeout(int timeout_ms) {
+    timeval tv{};
+    tv.tv_sec = timeout_ms / 1000;
+    tv.tv_usec = (timeout_ms % 1000) * 1000;
+    if (::setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) < 0) {
+        throw std::system_error(errno, std::generic_category(), "Failed to set SO_RCVTIMEO");
+    }
+}
+
+void UdpSocket::set_socket_buffers(int send_bytes, int recv_bytes) {
+    if (send_bytes > 0) {
+        ::setsockopt(fd_, SOL_SOCKET, SO_SNDBUF, &send_bytes, sizeof(send_bytes));
+    }
+    if (recv_bytes > 0) {
+        ::setsockopt(fd_, SOL_SOCKET, SO_RCVBUF, &recv_bytes, sizeof(recv_bytes));
+    }
+}
+
+std::size_t UdpSocket::send_to(std::span<const uint8_t> data, const std::string& host, uint16_t port) const {
+    sockaddr_in dest{};
+    dest.sin_family = AF_INET;
+    dest.sin_port = htons(port);
+    if (::inet_pton(AF_INET, host.c_str(), &dest.sin_addr) != 1) {
+        throw std::invalid_argument("Invalid IPv4 destination host: " + host);
+    }
+
+    ssize_t sent = ::sendto(
+        fd_,
+        data.data(),
+        data.size(),
+        0,
+        reinterpret_cast<const sockaddr*>(&dest),
+        sizeof(dest));
+    if (sent < 0) {
+        throw std::system_error(errno, std::generic_category(), "Failed to send UDP packet");
+    }
+    return static_cast<std::size_t>(sent);
+}
+
+ssize_t UdpSocket::receive_from(std::span<uint8_t> buffer, std::string* sender_ip, uint16_t* sender_port) const {
+    sockaddr_in src{};
+    socklen_t src_len = sizeof(src);
+    ssize_t received = ::recvfrom(
+        fd_,
+        buffer.data(),
+        buffer.size(),
+        0,
+        reinterpret_cast<sockaddr*>(&src),
+        &src_len);
+
+    if (received < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+            return 0;
+        }
+        throw std::system_error(errno, std::generic_category(), "Failed to receive UDP packet");
+    }
+
+    if (sender_ip) {
+        char ip_buf[INET_ADDRSTRLEN]{};
+        if (::inet_ntop(AF_INET, &src.sin_addr, ip_buf, sizeof(ip_buf))) {
+            *sender_ip = ip_buf;
+        }
+    }
+    if (sender_port) {
+        *sender_port = ntohs(src.sin_port);
+    }
+
+    return received;
+}
+
+}

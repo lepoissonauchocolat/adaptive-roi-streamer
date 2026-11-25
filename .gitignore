@@ -1,0 +1,14 @@
+build/
+cmake-build-*/
+.cache/
+.vscode/
+.idea/
+*.o
+*.a
+*.so
+compile_commands.json
+third_party/onnxruntime/
+*.onnx
+*.h264
+*.yuv
+AGENTS.md
