@@ -36,6 +36,12 @@ UdpSocket& UdpSocket::operator=(UdpSocket&& other) noexcept {
     return *this;
 }
 
+void UdpSocket::ensure_open() const {
+    if (fd_ < 0) {
+        throw std::logic_error("UdpSocket is closed or moved-from");
+    }
+}
+
 void UdpSocket::close_socket() noexcept {
     if (fd_ >= 0) {
         ::close(fd_);
@@ -44,10 +50,7 @@ void UdpSocket::close_socket() noexcept {
 }
 
 void UdpSocket::bind(uint16_t port, const std::string& bind_address) {
-    int reuse = 1;
-    if (::setsockopt(fd_, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) < 0) {
-        throw std::system_error(errno, std::generic_category(), "Failed to set SO_REUSEADDR");
-    }
+    ensure_open();
 
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
@@ -62,15 +65,21 @@ void UdpSocket::bind(uint16_t port, const std::string& bind_address) {
 }
 
 void UdpSocket::set_receive_timeout(int timeout_ms) {
+    ensure_open();
+    if (timeout_ms < 0) {
+        throw std::invalid_argument("Receive timeout must be non-negative");
+    }
+
     timeval tv{};
     tv.tv_sec = timeout_ms / 1000;
-    tv.tv_usec = (timeout_ms % 1000) * 1000;
+    tv.tv_usec = static_cast<suseconds_t>((timeout_ms % 1000) * 1000);
     if (::setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) < 0) {
         throw std::system_error(errno, std::generic_category(), "Failed to set SO_RCVTIMEO");
     }
 }
 
 void UdpSocket::set_socket_buffers(int send_bytes, int recv_bytes) {
+    ensure_open();
     if (send_bytes > 0) {
         ::setsockopt(fd_, SOL_SOCKET, SO_SNDBUF, &send_bytes, sizeof(send_bytes));
     }
@@ -80,6 +89,8 @@ void UdpSocket::set_socket_buffers(int send_bytes, int recv_bytes) {
 }
 
 std::size_t UdpSocket::send_to(std::span<const uint8_t> data, const std::string& host, uint16_t port) const {
+    ensure_open();
+
     sockaddr_in dest{};
     dest.sin_family = AF_INET;
     dest.sin_port = htons(port);
@@ -101,13 +112,18 @@ std::size_t UdpSocket::send_to(std::span<const uint8_t> data, const std::string&
 }
 
 ssize_t UdpSocket::receive_from(std::span<uint8_t> buffer, std::string* sender_ip, uint16_t* sender_port) const {
+    ensure_open();
+    if (buffer.empty()) {
+        return 0;
+    }
+
     sockaddr_in src{};
     socklen_t src_len = sizeof(src);
     ssize_t received = ::recvfrom(
         fd_,
         buffer.data(),
         buffer.size(),
-        0,
+        MSG_TRUNC,
         reinterpret_cast<sockaddr*>(&src),
         &src_len);
 
@@ -116,6 +132,10 @@ ssize_t UdpSocket::receive_from(std::span<uint8_t> buffer, std::string* sender_i
             return 0;
         }
         throw std::system_error(errno, std::generic_category(), "Failed to receive UDP packet");
+    }
+
+    if (static_cast<std::size_t>(received) > buffer.size()) {
+        return 0;
     }
 
     if (sender_ip) {

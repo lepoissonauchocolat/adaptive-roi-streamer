@@ -1,11 +1,59 @@
 #include "x264_encoder.hpp"
 
 #include <algorithm>
+#include <cstddef>
 #include <stdexcept>
 
 namespace roi_streamer {
 
+namespace {
+
+constexpr int kMinDimension = 16;
+constexpr int kMaxWidth = 7680;
+constexpr int kMaxHeight = 4320;
+constexpr int kMinFps = 1;
+constexpr int kMaxFps = 240;
+constexpr int kMinBitrateKbps = 10;
+constexpr int kMaxBitrateKbps = 500000;
+constexpr int kMaxNalSize = 65000;
+
+void append_nals(EncodedFrame& target, const x264_nal_t* nals, int nal_count) {
+    if (nal_count <= 0 || nals == nullptr) {
+        return;
+    }
+    target.nals.reserve(static_cast<std::size_t>(nal_count));
+    for (int i = 0; i < nal_count; ++i) {
+        if (nals[i].p_payload == nullptr || nals[i].i_payload <= 0) {
+            continue;
+        }
+        EncodedNal nal{};
+        nal.type = nals[i].i_type;
+        nal.priority = nals[i].i_ref_idc;
+        nal.payload.assign(
+            nals[i].p_payload,
+            nals[i].p_payload + static_cast<std::ptrdiff_t>(nals[i].i_payload));
+        target.nals.push_back(std::move(nal));
+    }
+}
+
+}
+
 X264Encoder::X264Encoder(const EncoderConfig& config) : config_(config) {
+    if (config_.width < kMinDimension || config_.height < kMinDimension ||
+        config_.width > kMaxWidth || config_.height > kMaxHeight ||
+        (config_.width % 2 != 0) || (config_.height % 2 != 0)) {
+        throw std::invalid_argument("Encoder dimensions must be even integers within supported bounds");
+    }
+    if (config_.fps < kMinFps || config_.fps > kMaxFps) {
+        throw std::invalid_argument("Encoder FPS must be within [1, 240]");
+    }
+    if (config_.bitrate_kbps < kMinBitrateKbps || config_.bitrate_kbps > kMaxBitrateKbps) {
+        throw std::invalid_argument("Encoder bitrate_kbps is out of supported range");
+    }
+    if (config_.max_nal_size < 0 || config_.max_nal_size > kMaxNalSize) {
+        throw std::invalid_argument("Encoder max_nal_size is out of supported range");
+    }
+
     x264_param_t param{};
     if (x264_param_default_preset(&param, config_.preset.c_str(), config_.tune.c_str()) < 0) {
         throw std::runtime_error("Failed to configure x264 default preset/tune");
@@ -21,7 +69,7 @@ X264Encoder::X264Encoder(const EncoderConfig& config) : config_(config) {
     param.b_vfr_input = 0;
     param.b_repeat_headers = 1;
     param.b_annexb = 1;
-    param.i_keyint_max = std::max(1, config_.fps);
+    param.i_keyint_max = config_.fps;
     param.i_bframe = 0;
     param.i_log_level = X264_LOG_WARNING;
 
@@ -47,11 +95,22 @@ X264Encoder::X264Encoder(const EncoderConfig& config) : config_(config) {
 }
 
 EncodedFrame X264Encoder::encode(const AVFrame& frame) {
+    if (!encoder_) {
+        throw std::logic_error("X264Encoder is in a moved-from state");
+    }
     if (frame.format != AV_PIX_FMT_YUV420P) {
         throw std::invalid_argument("X264Encoder requires AV_PIX_FMT_YUV420P frames");
     }
     if (frame.width != config_.width || frame.height != config_.height) {
         throw std::invalid_argument("Input AVFrame dimensions do not match X264Encoder config");
+    }
+    if (!frame.data[0] || !frame.data[1] || !frame.data[2]) {
+        throw std::invalid_argument("Input AVFrame has null plane pointers");
+    }
+    if (frame.linesize[0] < config_.width ||
+        frame.linesize[1] < config_.width / 2 ||
+        frame.linesize[2] < config_.width / 2) {
+        throw std::invalid_argument("Input AVFrame linesizes are smaller than frame dimensions");
     }
 
     x264_picture_t pic_in{};
@@ -76,20 +135,16 @@ EncodedFrame X264Encoder::encode(const AVFrame& frame) {
     EncodedFrame result{};
     result.pts = pic_out.i_pts;
     result.is_keyframe = (pic_out.b_keyframe != 0);
-    result.nals.reserve(static_cast<std::size_t>(nal_count));
-
-    for (int i = 0; i < nal_count; ++i) {
-        EncodedNal nal{};
-        nal.type = nals[i].i_type;
-        nal.priority = nals[i].i_ref_idc;
-        nal.payload.assign(nals[i].p_payload, nals[i].p_payload + nals[i].i_payload);
-        result.nals.push_back(std::move(nal));
-    }
+    append_nals(result, nals, nal_count);
 
     return result;
 }
 
 std::vector<EncodedFrame> X264Encoder::flush() {
+    if (!encoder_) {
+        throw std::logic_error("X264Encoder is in a moved-from state");
+    }
+
     std::vector<EncodedFrame> frames;
     while (x264_encoder_delayed_frames(encoder_.get()) > 0) {
         x264_picture_t pic_out{};
@@ -104,15 +159,7 @@ std::vector<EncodedFrame> X264Encoder::flush() {
         EncodedFrame result{};
         result.pts = pic_out.i_pts;
         result.is_keyframe = (pic_out.b_keyframe != 0);
-        result.nals.reserve(static_cast<std::size_t>(nal_count));
-
-        for (int i = 0; i < nal_count; ++i) {
-            EncodedNal nal{};
-            nal.type = nals[i].i_type;
-            nal.priority = nals[i].i_ref_idc;
-            nal.payload.assign(nals[i].p_payload, nals[i].p_payload + nals[i].i_payload);
-            result.nals.push_back(std::move(nal));
-        }
+        append_nals(result, nals, nal_count);
         frames.push_back(std::move(result));
     }
     return frames;

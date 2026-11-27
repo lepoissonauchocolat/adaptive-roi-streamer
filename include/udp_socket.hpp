@@ -18,7 +18,7 @@ public:
     UdpSocket(UdpSocket&& other) noexcept;
     UdpSocket& operator=(UdpSocket&& other) noexcept;
 
-    void bind(uint16_t port, const std::string& bind_address = "0.0.0.0");
+    void bind(uint16_t port, const std::string& bind_address = "127.0.0.1");
     void set_receive_timeout(int timeout_ms);
     void set_socket_buffers(int send_bytes, int recv_bytes);
 
@@ -28,6 +28,7 @@ public:
     int native_handle() const noexcept { return fd_; }
 
 private:
+    void ensure_open() const;
     void close_socket() noexcept;
     int fd_{-1};
 };

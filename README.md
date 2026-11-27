@@ -85,7 +85,7 @@ Start the sender in another terminal:
 **Receiver (`./build/receiver`)**
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--bind` | `0.0.0.0` | Local IPv4 bind address |
+| `--bind` | `127.0.0.1` | Local IPv4 bind address |
 | `--port` | `5000` | Local UDP port to listen on |
 | `--max-frames` | `0` | Stop after decoding N frames (`0` = run until interrupted) |
 | `--idle-timeout-ms` | `0` | Exit after N ms of inactivity (`0` = wait indefinitely) |

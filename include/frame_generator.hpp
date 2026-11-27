@@ -7,6 +7,10 @@ namespace roi_streamer {
 
 class SyntheticFrameGenerator {
 public:
+    static constexpr int kMinDimension = 16;
+    static constexpr int kMaxWidth = 7680;
+    static constexpr int kMaxHeight = 4320;
+
     SyntheticFrameGenerator(int width, int height);
 
     AVFramePtr generate_next();

@@ -3,22 +3,36 @@
 #include "x264_encoder.hpp"
 
 #include <algorithm>
-#include <atomic>
+#include <charconv>
 #include <chrono>
 #include <csignal>
 #include <cstdint>
 #include <iostream>
+#include <limits>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
 
 namespace {
 
-std::atomic<bool> g_running{true};
+volatile std::sig_atomic_t g_running = 1;
 
 void handle_signal(int) {
-    g_running.store(false);
+    g_running = 0;
+}
+
+template <typename T>
+T parse_int(std::string_view raw, T min_val, T max_val, const char* flag) {
+    T value{};
+    const char* begin = raw.data();
+    const char* end = raw.data() + raw.size();
+    auto [ptr, ec] = std::from_chars(begin, end, value);
+    if (ec != std::errc{} || ptr != end || value < min_val || value > max_val) {
+        throw std::invalid_argument(std::string("Invalid value for ") + flag + ": " + std::string(raw));
+    }
+    return value;
 }
 
 struct SenderOptions {
@@ -36,27 +50,41 @@ SenderOptions parse_args(int argc, char** argv) {
     SenderOptions opts{};
     for (int i = 1; i < argc; ++i) {
         std::string_view arg(argv[i]);
-        auto next_val = [&](const char* flag) -> std::string {
+        auto next_val = [&](const char* flag) -> std::string_view {
             if (i + 1 >= argc) {
                 throw std::invalid_argument(std::string("Missing value for ") + flag);
             }
-            return argv[++i];
+            return std::string_view(argv[++i]);
         };
 
         if (arg == "--host") {
-            opts.host = next_val("--host");
+            opts.host = std::string(next_val("--host"));
         } else if (arg == "--port") {
-            opts.port = static_cast<uint16_t>(std::stoi(next_val("--port")));
+            opts.port = parse_int<uint16_t>(next_val("--port"), 1, 65535, "--port");
         } else if (arg == "--width") {
-            opts.width = std::stoi(next_val("--width"));
+            opts.width = parse_int<int>(
+                next_val("--width"),
+                roi_streamer::SyntheticFrameGenerator::kMinDimension,
+                roi_streamer::SyntheticFrameGenerator::kMaxWidth,
+                "--width");
         } else if (arg == "--height") {
-            opts.height = std::stoi(next_val("--height"));
+            opts.height = parse_int<int>(
+                next_val("--height"),
+                roi_streamer::SyntheticFrameGenerator::kMinDimension,
+                roi_streamer::SyntheticFrameGenerator::kMaxHeight,
+                "--height");
         } else if (arg == "--fps") {
-            opts.fps = std::stoi(next_val("--fps"));
+            opts.fps = parse_int<int>(next_val("--fps"), 1, 240, "--fps");
         } else if (arg == "--bitrate") {
-            opts.bitrate_kbps = std::stoi(next_val("--bitrate"));
+            opts.bitrate_kbps = parse_int<int>(next_val("--bitrate"), 10, 500000, "--bitrate");
         } else if (arg == "--frames") {
-            opts.max_frames = std::stoll(next_val("--frames"));
+            opts.max_frames = parse_int<int64_t>(
+                next_val("--frames"),
+                0,
+                std::numeric_limits<int64_t>::max(),
+                "--frames");
+        } else {
+            throw std::invalid_argument("Unknown option: " + std::string(arg));
         }
     }
     return opts;
@@ -112,7 +140,7 @@ int main(int argc, char** argv) {
                   << " @ " << opts.fps << " fps (" << opts.bitrate_kbps << " kbps) -> "
                   << opts.host << ":" << opts.port << " via UDP\n";
 
-        const auto frame_interval = std::chrono::microseconds(1000000 / std::max(1, opts.fps));
+        const auto frame_interval = std::chrono::microseconds(1000000 / opts.fps);
         auto next_frame_time = std::chrono::steady_clock::now();
 
         uint64_t total_frames = 0;
@@ -120,8 +148,8 @@ int main(int argc, char** argv) {
         uint64_t total_packets = 0;
         uint64_t total_bytes = 0;
 
-        while (g_running.load()) {
-            if (opts.max_frames > 0 && static_cast<int64_t>(total_frames) >= opts.max_frames) {
+        while (g_running != 0) {
+            if (opts.max_frames > 0 && total_frames >= static_cast<uint64_t>(opts.max_frames)) {
                 break;
             }
 
@@ -149,7 +177,12 @@ int main(int argc, char** argv) {
             }
 
             next_frame_time += frame_interval;
-            std::this_thread::sleep_until(next_frame_time);
+            const auto now = std::chrono::steady_clock::now();
+            if (next_frame_time < now) {
+                next_frame_time = now;
+            } else {
+                std::this_thread::sleep_until(next_frame_time);
+            }
         }
 
         for (const auto& flushed : encoder.flush()) {

@@ -6,6 +6,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+option(ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(AVCODEC REQUIRED IMPORTED_TARGET libavcodec)
 pkg_check_modules(AVUTIL REQUIRED IMPORTED_TARGET libavutil)
@@ -27,7 +29,20 @@ target_compile_options(streamer_core PUBLIC
     -Wall
     -Wextra
     -Wpedantic
+    -Wconversion
+    -Wsign-conversion
+    -fstack-protector-strong
 )
+
+if(ENABLE_SANITIZERS)
+    target_compile_options(streamer_core PUBLIC
+        -fsanitize=address,undefined
+        -fno-omit-frame-pointer
+    )
+    target_link_options(streamer_core PUBLIC
+        -fsanitize=address,undefined
+    )
+endif()
 
 target_link_libraries(streamer_core PUBLIC
     PkgConfig::AVCODEC
