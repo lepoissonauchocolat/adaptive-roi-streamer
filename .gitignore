@@ -1,4 +1,5 @@
 build/
+build-*/
 cmake-build-*/
 .cache/
 .vscode/
@@ -8,7 +9,11 @@ cmake-build-*/
 *.so
 compile_commands.json
 third_party/onnxruntime/
+models/yolov8n.onnx
 *.onnx
 *.h264
 *.yuv
+*.mp4
+*.csv
+samples/
 AGENTS.md

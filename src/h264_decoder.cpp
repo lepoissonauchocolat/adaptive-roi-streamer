@@ -47,8 +47,9 @@ H264Decoder::H264Decoder(int64_t max_pixels, std::size_t max_parser_buffer_bytes
     codec_ctx_->flags |= AV_CODEC_FLAG_LOW_DELAY;
     codec_ctx_->max_pixels = max_pixels;
 
-    if (avcodec_open2(codec_ctx_.get(), codec, nullptr) < 0) {
-        throw std::runtime_error("Failed to open H.264 decoder context");
+    const int open_result = avcodec_open2(codec_ctx_.get(), codec, nullptr);
+    if (open_result < 0) {
+        throw std::runtime_error("Failed to open H.264 decoder context: " + format_ffmpeg_error(open_result));
     }
 
     parser_ = make_av_codec_parser(AV_CODEC_ID_H264);
@@ -124,6 +125,7 @@ int H264Decoder::decode_chunk(std::span<const uint8_t> chunk, const FrameCallbac
             if (unparsed_bytes_ > max_parser_buffer_bytes_) {
                 parser_ = make_av_codec_parser(AV_CODEC_ID_H264);
                 unparsed_bytes_ = 0;
+                ++stats_.parser_resets;
             }
         }
 
@@ -177,7 +179,11 @@ int H264Decoder::send_and_receive(const AVPacket* packet, const FrameCallback& o
     auto drain_frames = [&]() {
         while (true) {
             int recv_ret = avcodec_receive_frame(codec_ctx_.get(), frame_.get());
-            if (recv_ret == AVERROR(EAGAIN) || recv_ret == AVERROR_EOF || recv_ret < 0) {
+            if (recv_ret == AVERROR(EAGAIN) || recv_ret == AVERROR_EOF) {
+                break;
+            }
+            if (recv_ret < 0) {
+                ++stats_.frame_receive_errors;
                 break;
             }
             FrameUnrefGuard unref_guard{frame_.get()};
@@ -194,6 +200,7 @@ int H264Decoder::send_and_receive(const AVPacket* packet, const FrameCallback& o
     }
 
     if (send_ret < 0 && send_ret != AVERROR(EAGAIN) && send_ret != AVERROR_EOF) {
+        ++stats_.packet_send_errors;
         return decoded_frames;
     }
 

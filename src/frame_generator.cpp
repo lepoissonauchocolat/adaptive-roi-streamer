@@ -37,11 +37,13 @@ AVFramePtr SyntheticFrameGenerator::generate_next() {
     frame->width = width_;
     frame->height = height_;
 
-    if (av_frame_get_buffer(frame.get(), 32) < 0) {
-        throw std::runtime_error("Failed to allocate AVFrame image buffers");
+    const int buffer_result = av_frame_get_buffer(frame.get(), 32);
+    if (buffer_result < 0) {
+        throw std::runtime_error("Failed to allocate AVFrame image buffers: " + format_ffmpeg_error(buffer_result));
     }
-    if (av_frame_make_writable(frame.get()) < 0) {
-        throw std::runtime_error("Failed to make AVFrame writable");
+    const int writable_result = av_frame_make_writable(frame.get());
+    if (writable_result < 0) {
+        throw std::runtime_error("Failed to make AVFrame writable: " + format_ffmpeg_error(writable_result));
     }
     if (!frame->data[0] || !frame->data[1] || !frame->data[2] ||
         frame->linesize[0] < width_ ||

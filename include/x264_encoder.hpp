@@ -41,10 +41,17 @@ public:
 
     EncodedFrame encode(const AVFrame& frame);
     std::vector<EncodedFrame> flush();
+    bool update_target_bitrate_kbps(int new_bitrate_kbps);
+    int target_bitrate_kbps() const noexcept { return config_.bitrate_kbps; }
 
 private:
+    bool populate_quant_offsets_from_side_data(const AVFrame& frame);
+
     EncoderConfig config_;
     X264EncoderPtr encoder_;
+    int macroblock_columns_{0};
+    int macroblock_rows_{0};
+    std::vector<float> quant_offsets_buffer_;
 };
 
 }

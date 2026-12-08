@@ -9,6 +9,12 @@
 
 namespace roi_streamer {
 
+struct DecoderStats {
+    uint64_t packet_send_errors{0};
+    uint64_t frame_receive_errors{0};
+    uint64_t parser_resets{0};
+};
+
 class H264Decoder {
 public:
     static constexpr int64_t kDefaultMaxPixels = 3840LL * 2160LL;
@@ -29,6 +35,7 @@ public:
 
     int decode_nal_bytes(std::span<const uint8_t> data, const FrameCallback& on_frame);
     int flush(const FrameCallback& on_frame);
+    DecoderStats stats() const noexcept { return stats_; }
 
 private:
     void ensure_initialized() const;
@@ -42,6 +49,7 @@ private:
     std::vector<uint8_t> parse_buffer_;
     std::size_t max_parser_buffer_bytes_{kDefaultMaxParserBufferBytes};
     std::size_t unparsed_bytes_{0};
+    DecoderStats stats_{};
 };
 
 }

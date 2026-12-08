@@ -1,11 +1,14 @@
 #pragma once
 
+#include <array>
 #include <memory>
 #include <stdexcept>
+#include <string>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/avutil.h>
+#include <libavutil/error.h>
 #include <libavutil/frame.h>
 #include <libavutil/imgutils.h>
 #include <libswscale/swscale.h>
@@ -99,6 +102,14 @@ inline AVCodecParserPtr make_av_codec_parser(AVCodecID codec_id) {
         throw std::runtime_error("Failed to initialize AVCodecParserContext");
     }
     return parser;
+}
+
+inline std::string format_ffmpeg_error(int error_code) {
+    std::array<char, AV_ERROR_MAX_STRING_SIZE> buffer{};
+    if (av_strerror(error_code, buffer.data(), buffer.size()) == 0) {
+        return std::string(buffer.data());
+    }
+    return "FFmpeg error code " + std::to_string(error_code);
 }
 
 }
